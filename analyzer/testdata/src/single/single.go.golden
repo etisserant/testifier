@@ -1,0 +1,12 @@
+package single
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func f(t *testing.T, err error) {
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err)
+}

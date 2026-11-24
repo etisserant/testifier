@@ -1,0 +1,15 @@
+package stdonly
+
+import (
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func f(t *testing.T) {
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, os.Remove("name"))
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, os.Remove("other"))
+}

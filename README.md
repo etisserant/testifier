@@ -1,0 +1,124 @@
+# testifier
+
+Rewrites standard library test guards on errors into
+[testify](https://github.com/stretchr/testify) `require` assertions.
+
+<table><tr><th>
+
+Test + `testing.T.Fatal` or `testing.T.Fatalf`
+
+</th><th>
+    
+Equivalent `require` assertion
+    
+</th></tr><tr><td>
+
+```go
+if err != nil {
+	t.Fatal(err)
+}
+```
+
+</td><td>
+
+```go
+
+require.NoError(t, err)
+
+```
+
+</td></tr><tr><td>
+
+```go
+if err := os.Remove(name); err != nil {
+	t.Fatalf("remove: %v", err)
+}
+```
+
+</td><td>
+
+```go
+
+require.NoError(t, os.Remove(name))
+
+```
+
+</td></tr><tr><td>
+
+```go
+if err == nil {
+	t.Fatal("expected error")
+}
+```
+
+</td><td>
+
+```go
+
+require.Error(t, err)
+
+```
+
+</td></tr></table>
+
+It is a `go/analysis` analyzer, so it decides with type information: the
+tested value must have type `error`, and the value `Fatal` is called on must
+satisfy `require.TestingT` (`*testing.T`, `*testing.B`, `testing.TB`, your own
+helpers). It adds the import itself.
+
+## Usage
+
+```sh
+testifier ./...              # report guards
+testifier -fix -diff ./...   # show the rewrite
+testifier -fix ./...         # rewrite in place
+```
+
+The tool must be built with a Go version at least as new as the one the
+analyzed module asks for. From inside that module:
+
+```sh
+GOTOOLCHAIN=$(go env GOVERSION) go run github.com/etisserant/testifier@latest -fix ./...
+```
+
+Run it once per Go module. The output is gofmt-formatted; run your own
+formatter afterwards if it is stricter.
+
+## What is rewritten
+
+A guard is an `if` whose condition compares one `error` with `nil` and whose
+body is a single `Fatal` or `Fatalf` call.
+
+| Guard | Result |
+|---|---|
+| `if err != nil` | `require.NoError(t, err)` |
+| `if err == nil` | `require.Error(t, err)` |
+| `if err := f(); err != nil` | `require.NoError(t, f())` |
+| `if x, err = f(); err != nil` | `x, err = f()` then the assertion |
+| `if x, err := f(); err != nil` | `x, err := f()` then the assertion, when no name is in use |
+
+The assertion prints the error, so the message is reduced to what it adds:
+
+| Message | Result |
+|---|---|
+| `t.Fatal(err)`, `t.Fatalf("doing x: %v", err)` | none |
+| `t.Fatal("doing x failed")` | `"doing x failed"` |
+| `t.Fatalf("step %d: %v", i, err)` | `require.NoErrorf(t, err, "step %d", i)` |
+| `t.Fatal("expected error")` on `err == nil` | none |
+
+## What is reported but left alone
+
+Each of these is reported with its reason and no fix, so they can be counted
+and handled by hand.
+
+- an `else` branch, an `else if`, or a labeled statement
+- a guard in a function started with `go`, where `FailNow` must not be called
+- a comment inside the guard, which the rewrite would drop
+- `if x, err := f(); ...` when `x` or `err` already means something in the
+  enclosing scope: assigning to the outer variable could change what later
+  code reads
+- a message that uses the error in the middle of a format, joins several
+  operands, or reports a different error than the one tested
+
+Guards whose body does more than fail, and conditions other than a nil check
+on an `error`, are not reported.
