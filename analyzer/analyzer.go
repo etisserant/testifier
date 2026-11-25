@@ -24,6 +24,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/cfg"
 )
 
 const requirePath = "github.com/stretchr/testify/require"
@@ -69,7 +70,12 @@ type guard struct {
 func run(pass *analysis.Pass) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	files := map[*ast.File]*file{}
-	hoisted := map[hoist]bool{}
+	sh := &shared{
+		hoisted: map[hoist]claim{},
+		merged:  map[*types.Scope]bool{},
+		cfgs:    map[ast.Node]*cfg.CFG{},
+	}
+	var reports []*report
 
 	insp.WithStack([]ast.Node{(*ast.IfStmt)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
 		if !push {
@@ -82,7 +88,7 @@ func run(pass *analysis.Pass) (any, error) {
 		syntax := stack[0].(*ast.File)
 		f := files[syntax]
 		if f == nil {
-			f = newFile(pass, syntax, hoisted)
+			f = newFile(pass, syntax, sh)
 			files[syntax] = f
 		}
 		if f.skip {
@@ -93,23 +99,41 @@ func run(pass *analysis.Pass) (any, error) {
 		if g.wantNil {
 			assertion = "NoError"
 		}
-		d := analysis.Diagnostic{
-			Pos:     g.stmt.Pos(),
-			End:     g.stmt.End(),
-			Message: fmt.Sprintf("error guard should use require.%s", assertion),
+		r := &report{
+			pos:       g.stmt.Pos(),
+			end:       g.stmt.End(),
+			message:   fmt.Sprintf("error guard should use require.%s", assertion),
+			assertion: assertion,
 		}
-		if edits, reason := f.rewrite(g, assertion, stack); reason != "" {
-			d.Message += "; not rewritten: " + reason
-		} else {
+		reports = append(reports, r)
+		if reason := f.rewrite(g, r, stack); reason != "" {
+			r.message += "; not rewritten: " + reason
+		}
+		return true
+	})
+
+	// Reported last: the fix of a guard that declares a variable also
+	// carries the edits of the later guards that assign to it.
+	for _, r := range reports {
+		d := analysis.Diagnostic{Pos: r.pos, End: r.end, Message: r.message}
+		if r.edits != nil {
 			d.SuggestedFixes = []analysis.SuggestedFix{{
-				Message:   "Rewrite with require." + assertion,
-				TextEdits: edits,
+				Message:   "Rewrite with require." + r.assertion,
+				TextEdits: r.edits,
 			}}
 		}
 		pass.Report(d)
-		return true
-	})
+	}
 	return nil, nil
+}
+
+// A report is the diagnostic of one guard, held back until the whole
+// package has been visited.
+type report struct {
+	pos, end  token.Pos
+	message   string
+	assertion string
+	edits     []analysis.TextEdit // the fix, if any
 }
 
 // matchGuard reports whether stmt has the shape
@@ -167,24 +191,37 @@ func matchGuard(info *types.Info, stmt *ast.IfStmt) (guard, bool) {
 	}, true
 }
 
-// A hoist records that a fix declares name in scope.
+// A hoist names a variable that a fix declares in scope.
 type hoist struct {
 	scope *types.Scope
 	name  string
 }
 
-// A file holds what is needed to produce edits for one source file.
-type file struct {
-	pass    *analysis.Pass
-	syntax  *ast.File
-	src     []byte
-	tok     *token.File
-	skip    bool           // generated or unreadable
-	hoisted map[hoist]bool // declarations moved by the fixes so far, package wide
+// A claim tells which fix declares a hoisted variable, and its type.
+type claim struct {
+	by  *report
+	typ types.Type
 }
 
-func newFile(pass *analysis.Pass, syntax *ast.File, hoisted map[hoist]bool) *file {
-	f := &file{pass: pass, syntax: syntax, tok: pass.Fset.File(syntax.FileStart), hoisted: hoisted}
+// shared is what the files of a package have in common.
+type shared struct {
+	hoisted map[hoist]claim       // declarations moved by the fixes so far
+	merged  map[*types.Scope]bool // else blocks that a fix dissolves into their enclosing scope
+	cfgs    map[ast.Node]*cfg.CFG // by function declaration or literal
+}
+
+// A file holds what is needed to produce edits for one source file.
+type file struct {
+	*shared
+	pass   *analysis.Pass
+	syntax *ast.File
+	src    []byte
+	tok    *token.File
+	skip   bool // generated or unreadable
+}
+
+func newFile(pass *analysis.Pass, syntax *ast.File, sh *shared) *file {
+	f := &file{shared: sh, pass: pass, syntax: syntax, tok: pass.Fset.File(syntax.FileStart)}
 	src, err := pass.ReadFile(f.tok.Name())
 	f.src = src
 	f.skip = err != nil || ast.IsGenerated(syntax)
@@ -195,64 +232,134 @@ func (f *file) text(n ast.Node) string {
 	return string(f.src[f.tok.Offset(n.Pos()):f.tok.Offset(n.End())])
 }
 
-// rewrite returns the edits that replace g with a require assertion, or
-// the reason why that cannot be done safely.
-func (f *file) rewrite(g guard, assertion string, stack []ast.Node) (edits []analysis.TextEdit, reason string) {
+// rewrite gives r the edits that replace g with a require assertion, or
+// returns the reason why that cannot be done safely.
+func (f *file) rewrite(g guard, r *report, stack []ast.Node) (reason string) {
+	// The assertion replaces the guard up to its else branch, which stays.
+	header := g.stmt.End()
+	switch e := g.stmt.Else.(type) {
+	case *ast.BlockStmt:
+		header = e.Lbrace + 1
+	case *ast.IfStmt:
+		header = e.Pos()
+	}
 	switch {
-	case g.stmt.Else != nil:
-		return nil, "it has an else branch"
 	case !inStatementList(stack):
-		return nil, "it is not a statement of its own"
+		return "it is not a statement of its own"
 	case inGoroutine(stack):
-		return nil, "it runs in a goroutine, where FailNow must not be called"
-	case f.hasComment(g.stmt):
-		return nil, "it contains a comment"
+		return "it runs in a goroutine, where FailNow must not be called"
+	case f.hasComment(g.stmt.Pos(), header):
+		return "it contains a comment"
+	}
+	if reason := f.elseBranch(g); reason != "" {
+		return reason
 	}
 
 	args, formatted, ok := f.message(g)
 	if !ok {
-		return nil, "its message cannot be carried over"
+		return "its message cannot be carried over"
 	}
-	pkg, edits, ok := f.require(g.stmt)
+	pkg, imports, ok := f.require(g.stmt)
 	if !ok {
-		return nil, "the name require means something else here"
+		return "the name require means something else here"
+	}
+	in, reason := f.init(g, stack)
+	if reason != "" {
+		return reason
 	}
 
-	// Statements that must run before the assertion, and the expression
-	// the assertion checks.
-	before, subject := "", f.text(g.err)
-	if g.stmt.Init != nil {
-		assign, ok := g.stmt.Init.(*ast.AssignStmt)
-		switch {
-		case !ok:
-			return nil, "its init statement is not an assignment"
-		case assign.Tok == token.ASSIGN:
-			before = f.text(assign)
-		case assign.Tok != token.DEFINE:
-			return nil, "its init statement is not an assignment"
-		case f.declaresOnly(assign, g.err):
-			// if err := f(); err != nil  =>  require.NoError(t, f())
-			subject = f.text(assign.Rhs[0])
-		case f.fresh(assign, g.stmt):
-			before = f.text(assign)
-		default:
-			return nil, "its init statement declares names already in use in the enclosing scope"
-		}
-	}
-
+	assertion := r.assertion
 	if formatted {
 		assertion += "f"
 	}
-	operands := append([]string{f.text(g.recv), subject}, args...)
+	operands := append([]string{f.text(g.recv), in.subject}, args...)
 	stmt := fmt.Sprintf("%s.%s(%s)", pkg, assertion, strings.Join(operands, ", "))
-	if before != "" {
-		stmt = before + "\n" + f.indent(g.stmt) + stmt
+	if in.before != "" {
+		stmt = in.before + "\n" + f.indent(g.stmt) + stmt
 	}
-	return append(edits, analysis.TextEdit{
+	edits := append([]analysis.TextEdit{{
 		Pos:     g.stmt.Pos(),
-		End:     g.stmt.End(),
+		End:     g.stmt.Body.End(),
 		NewText: []byte(stmt),
-	}), ""
+	}}, f.spliceElse(g)...)
+	edits = append(edits, in.also...)
+
+	// Nothing can fail from here on: record what the fix changes for the
+	// guards that follow.
+	by := r
+	if in.leader != nil {
+		by = in.leader
+	}
+	outer := f.pass.TypesInfo.Scopes[g.stmt].Parent()
+	for _, v := range in.declares {
+		f.hoisted[hoist{outer, v.Name()}] = claim{by, v.Type()}
+	}
+	if e, ok := g.stmt.Else.(*ast.BlockStmt); ok {
+		f.merged[f.pass.TypesInfo.Scopes[e]] = true
+	}
+	if in.leader != nil {
+		// The assignment only compiles along with the declaration, so
+		// both go into one fix.
+		in.leader.edits = append(in.leader.edits, edits...)
+		r.message += fmt.Sprintf("; rewritten by the fix of the guard on line %d, which declares its variable",
+			f.tok.Line(in.leader.pos))
+		return ""
+	}
+	r.edits = append(imports, edits...)
+	return ""
+}
+
+// elseBranch returns the reason why the else branch of g cannot follow
+// the assertion as statements of the enclosing block, if any.
+func (f *file) elseBranch(g guard) (reason string) {
+	info := f.pass.TypesInfo
+	switch e := g.stmt.Else.(type) {
+	case *ast.BlockStmt:
+		if scope := info.Scopes[e]; scope == nil || scope.Len() > 0 {
+			return "its else branch declares names"
+		}
+	case *ast.IfStmt:
+		// Once on its own, such a branch would be rewritten by the next
+		// run, and one run must be enough.
+		for s := e; s != nil; s, _ = s.Else.(*ast.IfStmt) {
+			if _, ok := matchGuard(info, s); ok {
+				return "its else branch is another guard"
+			}
+		}
+	}
+	return ""
+}
+
+// spliceElse returns the edits that leave the else branch of g, if any,
+// as statements that follow the assertion. The branch itself is not
+// touched, so that the guards it contains can be rewritten as well.
+func (f *file) spliceElse(g guard) []analysis.TextEdit {
+	newline := []byte("\n" + f.indent(g.stmt))
+	switch e := g.stmt.Else.(type) {
+	case *ast.IfStmt:
+		// "} else if" => "if" on its own line
+		return []analysis.TextEdit{{Pos: g.stmt.Body.End(), End: e.Pos(), NewText: newline}}
+
+	case *ast.BlockStmt:
+		// "} else {" and the closing brace go.
+		start, end := f.tok.Offset(e.Lbrace)+1, f.tok.Offset(e.Rbrace)
+		first := start
+		for first < end && (f.src[first] == ' ' || f.src[first] == '\t' || f.src[first] == '\r') {
+			first++
+		}
+		if first == end || f.src[first] == '\n' {
+			newline = nil // the body starts on a line of its own, or is empty
+		}
+		last := end
+		for last > start && strings.ContainsRune(" \t\r\n", rune(f.src[last-1])) {
+			last--
+		}
+		return []analysis.TextEdit{
+			{Pos: g.stmt.Body.End(), End: e.Lbrace + 1, NewText: newline},
+			{Pos: f.tok.Pos(last), End: e.Rbrace + 1},
+		}
+	}
+	return nil
 }
 
 // inStatementList reports whether the innermost node on the stack, an if
@@ -263,6 +370,19 @@ func inStatementList(stack []ast.Node) bool {
 		return true
 	}
 	return false // else-if branch, labeled statement
+}
+
+// statements returns the statement list that n holds.
+func statements(n ast.Node) []ast.Stmt {
+	switch n := n.(type) {
+	case *ast.BlockStmt:
+		return n.List
+	case *ast.CaseClause:
+		return n.Body
+	case *ast.CommClause:
+		return n.Body
+	}
+	return nil
 }
 
 // inGoroutine reports whether the innermost enclosing function is a
@@ -284,61 +404,14 @@ func inGoroutine(stack []ast.Node) bool {
 	return false
 }
 
-func (f *file) hasComment(n ast.Node) bool {
+// hasComment reports whether a comment starts between from and to.
+func (f *file) hasComment(from, to token.Pos) bool {
 	for _, group := range f.syntax.Comments {
-		if n.Pos() < group.Pos() && group.Pos() < n.End() {
+		if from < group.Pos() && group.Pos() < to {
 			return true
 		}
 	}
 	return false
-}
-
-// declaresOnly reports whether assign has the form "x := expr", where x
-// is the variable the guard tests.
-func (f *file) declaresOnly(assign *ast.AssignStmt, errExpr ast.Expr) bool {
-	if len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-		return false
-	}
-	use, ok := errExpr.(*ast.Ident)
-	def, _ := assign.Lhs[0].(*ast.Ident)
-	return ok && def != nil && f.pass.TypesInfo.Defs[def] == f.pass.TypesInfo.Uses[use]
-}
-
-// fresh reports whether the short variable declaration assign, the init
-// statement of stmt, can move to the enclosing scope without colliding
-// with or capturing any name used there. If so, it claims the declared
-// names: fixes are independent of each other, so two of them must not
-// declare the same name in one scope.
-func (f *file) fresh(assign *ast.AssignStmt, stmt *ast.IfStmt) bool {
-	scope := f.pass.TypesInfo.Scopes[stmt]
-	if scope == nil {
-		return false
-	}
-	outer := scope.Parent()
-	for _, lhs := range assign.Lhs {
-		id, ok := lhs.(*ast.Ident)
-		if !ok {
-			return false
-		}
-		if id.Name == "_" {
-			continue
-		}
-		if _, obj := outer.LookupParent(id.Name, stmt.Pos()); obj != nil {
-			return false // already declared: would redeclare or shadow
-		}
-		if outer.Lookup(id.Name) != nil {
-			return false // declared later in the same block
-		}
-		if f.hoisted[hoist{outer, id.Name}] {
-			return false // declared by an earlier fix
-		}
-	}
-	for _, lhs := range assign.Lhs {
-		if id := lhs.(*ast.Ident); id.Name != "_" {
-			f.hoisted[hoist{outer, id.Name}] = true
-		}
-	}
-	return true
 }
 
 // indent returns the whitespace that starts the line n begins on.

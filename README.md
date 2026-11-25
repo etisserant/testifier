@@ -96,6 +96,18 @@ body is a single `Fatal` or `Fatalf` call.
 | `if err := f(); err != nil` | `require.NoError(t, f())` |
 | `if x, err = f(); err != nil` | `x, err = f()` then the assertion |
 | `if x, err := f(); err != nil` | `x, err := f()` then the assertion, when no name is in use |
+| `if _, err := f(); err != nil`, with an `err` in scope | `_, err = f()` then the assertion, when the value `err` had is not read again |
+| the same, when that `err` belongs to an enclosing function or block | `_, err := f()` then the assertion, when the rest of the block does not use the outer `err` |
+| `if err != nil { ... } else { body }` | the assertion, then `body` |
+| `if err == nil { ... } else if cond { ... }` | the assertion, then `if cond { ... }` |
+
+Whether the old value of `err` is read again is decided on the control-flow
+graph of the function: every path from the guard must set `err` before using
+it. A variable that a function literal refers to, or whose address is taken,
+is never assigned to.
+
+A guard that assigns to a variable declared by the fix of an earlier guard is
+rewritten by that fix, so that no fix depends on another one.
 
 The assertion prints the error, so the message is reduced to what it adds:
 
@@ -111,12 +123,16 @@ The assertion prints the error, so the message is reduced to what it adds:
 Each of these is reported with its reason and no fix, so they can be counted
 and handled by hand.
 
-- an `else` branch, an `else if`, or a labeled statement
+- a guard that is the `else if` branch of another statement, or that carries a
+  label
+- an `else` branch that declares names, or an `else if` branch that is a guard
+  itself
 - a guard in a function started with `go`, where `FailNow` must not be called
 - a comment inside the guard, which the rewrite would drop
-- `if x, err := f(); ...` when `x` or `err` already means something in the
-  enclosing scope: assigning to the outer variable could change what later
-  code reads
+- `if _, err := f(); ...` when the `err` in scope is still read afterwards,
+  so that it can neither be assigned to nor hidden
+- `if x, err := f(); ...` when `x` already means something in the enclosing
+  scope
 - a message that uses the error in the middle of a format, joins several
   operands, or reports a different error than the one tested
 

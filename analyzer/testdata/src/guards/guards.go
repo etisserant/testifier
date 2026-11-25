@@ -119,8 +119,8 @@ func hoisted(t *testing.T) {
 		t.Fatalf("after %d: %v", count, failure)
 	}
 
-	// Moving this one out as well would declare failure twice.
-	// want +1 `not rewritten: its init statement declares names already in use`
+	// This one assigns to the failure that the fix above declares.
+	// want +1 `error guard should use require\.NoError; rewritten by the fix of the guard on line \d+, which declares its variable$`
 	if _, failure := get(); failure != nil {
 		t.Fatal(failure)
 	}
