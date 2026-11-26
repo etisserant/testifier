@@ -61,6 +61,91 @@ func messages(t *testing.T, step int, name string) {
 	}
 }
 
+// What tells where the test was is kept; the error goes, with what led
+// to it.
+func context(t *testing.T) {
+	err := do()
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("validation error: %s", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("mount attempt failed - err: %#v\n", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("failed to set up the backend, err=%v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("expected the watcher to stop, but got: %v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("get failed: %v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("100%% done: %v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatal("failed to unmarshal:", err)
+	}
+}
+
+// A message made only of words about errors being there or expected says
+// what the assertion says: it goes.
+func empty(t *testing.T) {
+	err := do()
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("bad: %s", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("expected no error but got %v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatalf("%+v", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatal("Error:", err)
+	}
+
+	// want +1 `error guard should use require\.NoError$`
+	if err != nil {
+		t.Fatal("failed")
+	}
+
+	// want +1 `error guard should use require\.Error$`
+	if err == nil {
+		t.Fatal("should have failed, it didn't")
+	}
+}
+
 func unwanted(t *testing.T, name string) {
 	err := do()
 	// want +1 `error guard should use require\.Error$`

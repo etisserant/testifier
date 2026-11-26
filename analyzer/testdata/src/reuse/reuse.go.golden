@@ -32,7 +32,7 @@ func assigned(t *testing.T, items []int) {
 	for range items {
 		// want +1 `error guard should use require\.NoError$`
 		_, err = get()
-		require.NoError(t, err)
+		require.NoError(t, err, "in loop")
 	}
 
 	for range items {

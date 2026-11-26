@@ -89,6 +89,8 @@ label:
 	}()
 }
 
+const writing = "writing: %v"
+
 func messages(t *testing.T, step int, args []any) {
 	err := do()
 	// want +1 `not rewritten: its message cannot be carried over`
@@ -110,6 +112,28 @@ func messages(t *testing.T, step int, args []any) {
 	// want +1 `not rewritten: its message cannot be carried over`
 	if err != nil {
 		t.Fatal(step)
+	}
+	// The error cannot be cut from the middle, and the rest is not to
+	// be dropped.
+	// want +1 `not rewritten: its message cannot be carried over`
+	if err != nil {
+		t.Fatalf("got %v while writing", err)
+	}
+	// want +1 `not rewritten: its message cannot be carried over`
+	if err != nil {
+		t.Fatalf("writing (%v)", err)
+	}
+	// want +1 `not rewritten: its message cannot be carried over`
+	if err != nil {
+		t.Fatalf(writing, err)
+	}
+	// want +1 `not rewritten: its message cannot be carried over`
+	if err != nil {
+		t.Fatal(err, "while writing")
+	}
+	// want +1 `not rewritten: its message cannot be carried over`
+	if err != nil {
+		t.Fatalf("first %v, then %v", err, err)
 	}
 
 	// These guards test one error and report another: they are about

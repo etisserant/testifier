@@ -20,7 +20,7 @@ func blocks(t *testing.T) {
 	t.Log("fine")
 
 	// want +1 `error guard should use require\.NoError$`
-	require.NoError(t, do())
+	require.NoError(t, do(), "writing")
 	// nothing was lost
 	t.Log("written")
 	// and this is kept

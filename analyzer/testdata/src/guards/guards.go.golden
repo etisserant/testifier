@@ -20,7 +20,7 @@ func plain(t *testing.T) {
 	require.NoError(t, err)
 
 	// want +1 `error guard should use require\.NoError$`
-	require.NoError(t, err)
+	require.NoError(t, err, "doing it failed")
 }
 
 func messages(t *testing.T, step int, name string) {
@@ -42,6 +42,61 @@ func messages(t *testing.T, step int, name string) {
 
 	// want +1 `error guard should use require\.NoError$`
 	require.NoErrorf(t, err, "step %d", step)
+}
+
+// What tells where the test was is kept; the error goes, with what led
+// to it.
+func context(t *testing.T) {
+	err := do()
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "write config")
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "validation error")
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "mount attempt failed")
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "failed to set up the backend")
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "expected the watcher to stop")
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "get failed")
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "100% done")
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err, "failed to unmarshal")
+}
+
+// A message made only of words about errors being there or expected says
+// what the assertion says: it goes.
+func empty(t *testing.T) {
+	err := do()
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err)
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err)
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err)
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err)
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err)
+
+	// want +1 `error guard should use require\.NoError$`
+	require.NoError(t, err)
+
+	// want +1 `error guard should use require\.Error$`
+	require.Error(t, err)
 }
 
 func unwanted(t *testing.T, name string) {
@@ -68,7 +123,7 @@ func inits(t *testing.T) {
 		"name",
 		nil,
 		0o600,
-	))
+	), "write")
 
 	var err error
 	// want +1 `error guard should use require\.NoError$`

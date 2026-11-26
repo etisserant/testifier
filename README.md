@@ -109,14 +109,31 @@ is never assigned to.
 A guard that assigns to a variable declared by the fix of an earlier guard is
 rewritten by that fix, so that no fix depends on another one.
 
-The assertion prints the error, so the message is reduced to what it adds:
+The assertion prints the error, so the error is cut from the message. What is
+left tells what the test was doing, and is kept:
 
 | Message | Result |
 |---|---|
-| `t.Fatal(err)`, `t.Fatalf("doing x: %v", err)` | none |
+| `t.Fatal(err)`, `t.Fatalf("%v", err)` | none |
+| `t.Fatalf("write config: %v", err)` | `"write config"` |
+| `t.Fatalf("write failed, err: %v", err)` | `"write failed"` |
+| `t.Fatal("write config:", err)` | `"write config"` |
 | `t.Fatal("doing x failed")` | `"doing x failed"` |
 | `t.Fatalf("step %d: %v", i, err)` | `require.NoErrorf(t, err, "step %d", i)` |
-| `t.Fatal("expected error")` on `err == nil` | none |
+| `t.Fatalf("err: %v", err)`, `t.Fatal("expected an error")` | none |
+
+The error goes with the punctuation that leads to it, with a label such as
+`, err:` or `err=`, and with `got`, `was`, `is`, `returned` or `actual`.
+
+A message is dropped only when every word left in it is one of these, which
+say what `require.NoError` and `require.Error` say when they fail:
+
+> err error errors errored · expected expect expecting unexpected should want
+> wanted · got received returned nil none no not non · fail fails failed
+> failure bad · a an the is was be been but and it to have has did didn't
+> there any instead
+
+Any other word, and any number, keeps the message.
 
 ## What is reported but left alone
 
@@ -133,8 +150,9 @@ and handled by hand.
   so that it can neither be assigned to nor hidden
 - `if x, err := f(); ...` when `x` already means something in the enclosing
   scope
-- a message that uses the error in the middle of a format, joins several
-  operands, or reports a different error than the one tested
+- a message that uses the error anywhere but at its end, uses it twice, joins
+  several operands, or is not a string literal: the error cannot be cut out
+- a message that reports a different error than the one tested
 
 Guards whose body does more than fail, and conditions other than a nil check
 on an `error`, are not reported.
