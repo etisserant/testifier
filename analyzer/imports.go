@@ -10,39 +10,47 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// require returns the name under which testify's require package can be
-// used at stmt, with the edits that import it if the file does not yet.
-// Every fix in a file carries the same import edit; the driver merges
-// identical edits.
-func (f *file) require(stmt *ast.IfStmt) (name string, edits []analysis.TextEdit, ok bool) {
+// imported returns the name under which the package at path can be used
+// at stmt. If the file does not import it and add is set, the edits that
+// do are returned as well. Every fix in a file carries the same import
+// edits; the driver merges identical edits.
+func (f *file) imported(stmt *ast.IfStmt, path string, add bool) (name string, edits []analysis.TextEdit, ok bool) {
 	scope := f.pass.TypesInfo.Scopes[stmt]
 	if scope == nil {
 		return "", nil, false
 	}
+	name = path[strings.LastIndex(path, "/")+1:]
 	for _, spec := range f.syntax.Imports {
-		if path, _ := strconv.Unquote(spec.Path.Value); path != requirePath {
+		if p, _ := strconv.Unquote(spec.Path.Value); p != path {
 			continue
 		}
-		name = "require"
 		if spec.Name != nil {
 			name = spec.Name.Name
+		} else if pkg, ok := f.pass.TypesInfo.Implicits[spec].(*types.PkgName); ok {
+			name = pkg.Name()
 		}
 		// Blank and dot imports give no name; a local variable may hide it.
 		_, obj := scope.LookupParent(name, stmt.Pos())
 		pkg, ok := obj.(*types.PkgName)
-		return name, nil, ok && pkg.Imported().Path() == requirePath
+		return name, nil, ok && pkg.Imported().Path() == path
 	}
-	if _, obj := scope.LookupParent("require", stmt.Pos()); obj != nil {
+	if !add {
 		return "", nil, false
 	}
-	return "require", []analysis.TextEdit{f.addImport()}, true
+	if _, obj := scope.LookupParent(name, stmt.Pos()); obj != nil {
+		return "", nil, false
+	}
+	edit, ok := f.addImport(path)
+	return name, []analysis.TextEdit{edit}, ok
 }
 
-// addImport returns the edit that imports testify's require package.
-// Where it has a choice, it keeps the import apart from the standard
-// library ones; gofmt sorts it within its group.
-func (f *file) addImport() analysis.TextEdit {
-	spec := strconv.Quote(requirePath)
+// addImport returns the edit that imports the package at path. A
+// standard library package goes to the top of the import declaration,
+// which must have parentheses for that. Any other package is kept apart
+// from the standard library ones where there is a choice. gofmt sorts
+// the import within its group.
+func (f *file) addImport(path string) (edit analysis.TextEdit, ok bool) {
+	spec := strconv.Quote(path)
 
 	var decl *ast.GenDecl
 	for _, d := range f.syntax.Decls {
@@ -57,10 +65,21 @@ func (f *file) addImport() analysis.TextEdit {
 		break
 	}
 
+	if isStdPath(path) {
+		// Another edit may turn a lone import into a declaration with
+		// parentheses, and two edits cannot do that.
+		if decl == nil || !decl.Lparen.IsValid() || len(decl.Specs) == 0 ||
+			f.tok.Line(decl.Specs[0].Pos()) == f.tok.Line(decl.Lparen) {
+			return edit, false
+		}
+		pos := decl.Lparen + 1
+		return analysis.TextEdit{Pos: pos, End: pos, NewText: []byte("\n\t" + spec)}, true
+	}
+
 	switch {
 	case decl == nil:
 		pos := f.syntax.Name.End()
-		return analysis.TextEdit{Pos: pos, End: pos, NewText: []byte("\n\nimport " + spec)}
+		return analysis.TextEdit{Pos: pos, End: pos, NewText: []byte("\n\nimport " + spec)}, true
 
 	case !decl.Lparen.IsValid():
 		// import "testing"  =>  a parenthesized declaration with two groups.
@@ -69,7 +88,7 @@ func (f *file) addImport() analysis.TextEdit {
 			Pos:     decl.Pos(),
 			End:     decl.End(),
 			NewText: []byte("import (\n\t" + only + "\n\n\t" + spec + "\n)"),
-		}
+		}, true
 	}
 
 	text := "\t" + spec + "\n"
@@ -84,13 +103,17 @@ func (f *file) addImport() analysis.TextEdit {
 			text = "\n" + text // start a group of its own
 		}
 	}
-	return analysis.TextEdit{Pos: decl.Rparen, End: decl.Rparen, NewText: []byte(text)}
+	return analysis.TextEdit{Pos: decl.Rparen, End: decl.Rparen, NewText: []byte(text)}, true
 }
 
 // isStd reports whether spec imports a standard library package, going by
 // the convention that only other import paths start with a domain name.
 func isStd(spec *ast.ImportSpec) bool {
 	path, _ := strconv.Unquote(spec.Path.Value)
+	return isStdPath(path)
+}
+
+func isStdPath(path string) bool {
 	first, _, _ := strings.Cut(path, "/")
 	return !strings.Contains(first, ".")
 }

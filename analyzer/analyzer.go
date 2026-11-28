@@ -255,14 +255,16 @@ func (f *file) rewrite(g guard, r *report, stack []ast.Node) (reason string) {
 		return reason
 	}
 
-	args, formatted, ok := f.message(g)
+	pkg, imports, ok := f.imported(g.stmt, requirePath, true)
 	if !ok {
-		return "its message cannot be carried over"
+		return "the name `require` means something else here"
 	}
-	pkg, imports, ok := f.require(g.stmt)
-	if !ok {
-		return "the name require means something else here"
+	msg, reason := f.message(g)
+	if reason != "" {
+		return reason
 	}
+	args, formatted := msg.args, msg.formatted
+	imports = append(imports, msg.imports...)
 	in, reason := f.init(g, stack)
 	if reason != "" {
 		return reason

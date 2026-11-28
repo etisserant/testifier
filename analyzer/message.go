@@ -8,22 +8,36 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/analysis"
 )
 
+const notCarried = "its message cannot be carried over"
+
+// A messagePlan holds the trailing message arguments of an assertion.
+type messagePlan struct {
+	args      []string
+	formatted bool                // they need the "f" variant of the assertion
+	imports   []analysis.TextEdit // what they need imported
+}
+
 // message translates the arguments of a guard's Fatal or Fatalf call into
-// the trailing message arguments of a require assertion. formatted tells
-// whether they need the "f" variant of the assertion.
+// the message arguments of a require assertion, or returns the reason why
+// it cannot.
 //
 // The assertion prints the error by itself, so the error is cut from the
 // message, and what is left is kept: it tells what the test was doing.
 // The exception is a message that only says, in words, what the
-// assertion says already, see redundant. ok is false when the error
-// cannot be cut out, or when the message reports another error: such a
-// guard is not about the error it tests.
-func (f *file) message(g guard) (args []string, formatted, ok bool) {
+// assertion says already, see redundant. The message cannot be carried
+// over when the error cannot be cut out, or when it reports another
+// error: such a guard is not about the error it tests.
+//
+// The other arguments are from now on evaluated whether the test fails
+// or not, see eager.
+func (f *file) message(g guard) (m messagePlan, reason string) {
 	in := g.call.Args
 	if g.call.Ellipsis.IsValid() {
-		return nil, false, false
+		return m, notCarried
 	}
 
 	var errs, mentions int
@@ -35,7 +49,7 @@ func (f *file) message(g guard) (args []string, formatted, ok bool) {
 		case f.mentions(arg, g.err):
 			mentions++
 		case f.isError(arg):
-			return nil, false, false
+			return m, notCarried
 		}
 	}
 	last := len(in) - 1
@@ -43,67 +57,99 @@ func (f *file) message(g guard) (args []string, formatted, ok bool) {
 	switch {
 	case errs == len(in):
 		// t.Fatal(), t.Fatal(err), t.Fatalf(err.Error())
-		return nil, false, true
+		return m, ""
 
 	case mentions > 0:
-		return nil, false, false
+		return m, notCarried
 
 	case errs == 0 && !g.format:
 		// t.Fatal("doing x failed"). Several operands would be joined
 		// by Fatal but read as format and arguments by testify.
 		if len(in) != 1 || !f.isString(in[0]) {
-			return nil, false, false
+			return m, notCarried
 		}
 		if f.redundant(in[0]) {
-			return nil, false, true
+			return m, ""
 		}
-		return []string{f.text(in[0])}, false, true
+		return m, f.operands(g, &m, in, "%v")
 
 	case errs == 0:
 		// t.Fatalf("step %d failed", i)
 		if len(in) == 1 && f.redundant(in[0]) {
-			return nil, false, true
+			return m, ""
 		}
-		for _, arg := range in {
-			args = append(args, f.text(arg))
+		m.formatted = len(in) > 1 || !f.isPlainText(in[0])
+		if reason := f.operands(g, &m, in[:1], "%v"); reason != "" {
+			return m, reason
 		}
-		return args, len(in) > 1 || !f.isPlainText(in[0]), true
+		return m, f.operands(g, &m, in[1:], f.constant(in[0]))
 
 	case errs > 1 || !f.isErr(in[last], g.err):
-		return nil, false, false
+		return m, notCarried
 
 	case !g.format:
 		// t.Fatal("doing x:", err)
 		if len(in) != 2 {
-			return nil, false, false
+			return m, notCarried
 		}
 		text, ok := cutErr(in[0], false, 0)
 		if !ok {
-			return nil, false, false
+			return m, notCarried
 		}
-		if text == "" {
-			return nil, false, true
+		if text != "" {
+			m.args = []string{text}
 		}
-		return []string{text}, false, true
+		return m, ""
 
 	default:
 		// t.Fatalf("doing x: %v", err), t.Fatalf("step %d: %v", i, err)
 		text, ok := cutErr(in[0], true, last-1)
 		if !ok {
-			return nil, false, false
+			return m, notCarried
 		}
-		if last == 1 {
-			if text == "" {
-				return nil, false, true
-			}
-			return []string{text}, false, true
+		if text != "" {
+			m.args = []string{text}
 		}
-		args = append(args, text)
-		for _, arg := range in[1:last] {
-			args = append(args, f.text(arg))
-		}
-		return args, true, true
+		m.formatted = last > 1
+		return m, f.operands(g, &m, in[1:last], f.constant(in[0]))
 	}
+}
+
+// operands adds exprs to the arguments of m, as they can be evaluated
+// whether the test fails or not. format is what prints them, if known.
+func (f *file) operands(g guard, m *messagePlan, exprs []ast.Expr, format string) (reason string) {
+	list, _ := verbs(format)
+	for i, expr := range exprs {
+		if f.isConstString(expr) {
+			m.args = append(m.args, f.text(expr))
+			continue
+		}
+		var verb byte
+		if i < len(list) {
+			verb = list[i]
+		}
+		cmp, imports, ok := f.imported(g.stmt, "cmp", true)
+		if !ok {
+			cmp = ""
+		}
+		text, usesCmp, reason := f.eager(g, expr, verb, cmp)
+		if reason != "" {
+			return reason
+		}
+		if usesCmp {
+			m.imports = imports
+		}
+		m.args = append(m.args, text)
+	}
+	return ""
+}
+
+// constant returns the value of the constant string e, or "".
+func (f *file) constant(e ast.Expr) string {
+	if v := f.pass.TypesInfo.Types[e].Value; v != nil && v.Kind() == constant.String {
+		return constant.StringVal(v)
+	}
+	return ""
 }
 
 // isErr reports whether arg is the guarded error or its Error() text.

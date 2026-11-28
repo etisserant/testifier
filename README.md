@@ -135,6 +135,79 @@ say what `require.NoError` and `require.Error` say when they fail:
 
 Any other word, and any number, keeps the message.
 
+## Message arguments
+
+`Fatal` evaluates its arguments when the guard fails; an assertion evaluates
+its message arguments every time. An argument that was only safe on the
+failing path would now panic in a passing test:
+
+```go
+resp, err := client.Do(req) // resp is nil unless there is an error
+if err == nil {
+	t.Fatalf("expected an error, got %#v", *resp)
+}
+```
+
+So a guard is rewritten only when each argument of its message can be
+evaluated whether the test fails or not: it cannot panic, block, or have an
+effect. The tool does not try to prove that a pointer is not nil or that a
+function is harmless. It goes by the form of the argument alone.
+
+A dereference `*p` is replaced when what it stands for can be had without it:
+
+| Argument | Result |
+|---|---|
+| `*p` printed with `%v`, `%+v` or `%#v`, where `p` points to a struct, an array, a slice or a map | `p`, which `fmt` prints the same behind a `&` |
+| any other `*p`, where `p` points to a type `T` | `*cmp.Or(p, new(T))`, the zero value of `T` for a nil `p` |
+
+`cmp.Or` returns `p`, or the pointer to a zero value if `p` is nil. It takes
+pointers, which compare whatever they point to, so `T` can be a number, a
+string, a `bool`, a pointer, an interface or a type parameter. `cmp` is
+imported when needed.
+
+These are passed on unchanged:
+
+- a variable, a constant, a literal, a composite literal
+- a field `v.f` of a struct value
+- `&x`, and arithmetic, comparison and concatenation on any of these
+- a conversion, `len`, `cap`, `min`, `max`
+- an element `m[k]` of a map, an element `a[2]` of an array at a constant
+  index
+
+Every other form leaves the guard as it is, reported with one of two reasons.
+
+*its message dereferences a pointer, which may be nil when the guard does not
+fail*
+
+- `*p` where `p` points to a struct, an array, a slice or a map that is not
+  printed with `v`. That includes a format whose verbs are not matched to
+  arguments by counting them, as with `%[2]v` or `%*d`
+- `*p` where `cmp.Or` cannot be written: before Go 1.22, when `cmp` names
+  something else in the file or cannot be added to its imports, or when the
+  type `p` points to has no name that can be used there, such as `chan int`
+  or an unexported type of another package
+- `**p`, where the pointer that `p` points to may be nil as well
+- a field `p.f` of a pointer, which is `(*p).f`, including a field promoted
+  from an embedded pointer
+- a dereference inside a larger argument, as in `len(*p)`
+
+*its message evaluates what may panic or have effects when the guard does not
+fail*
+
+- a call of a function or a method, whatever it does
+- an element `s[i]` of a slice or a string, an element of an array at an
+  index that is not constant, a slice expression `s[i:j]`
+- a type assertion `x.(T)`
+- a channel receive `<-c`
+- a division, a remainder or a shift by an integer that is not constant
+- `==` or `!=` between two interface values, a map element looked up by an
+  interface key
+- the conversion of a slice to an array
+
+Such a guard is correct as it stands. To convert it by hand, check first that
+the argument is safe when the test passes: that the pointer is set on that
+path too, that the call is cheap and changes nothing.
+
 ## What is reported but left alone
 
 Each of these is reported with its reason and no fix, so they can be counted
@@ -153,6 +226,8 @@ and handled by hand.
 - a message that uses the error anywhere but at its end, uses it twice, joins
   several operands, or is not a string literal: the error cannot be cut out
 - a message that reports a different error than the one tested
+- a message argument that dereferences a pointer, or that may panic or have
+  effects: see [Message arguments](#message-arguments)
 
 Guards whose body does more than fail, and conditions other than a nil check
 on an `error`, are not reported.

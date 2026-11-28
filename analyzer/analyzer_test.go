@@ -10,5 +10,5 @@ import (
 
 func TestAnalyzer(t *testing.T) {
 	analysistest.RunWithSuggestedFixes(t, analysistest.TestData(), analyzer.Analyzer,
-		"guards", "reuse", "elses", "refused", "single", "stdonly", "aliased")
+		"guards", "reuse", "elses", "eager", "cmptaken", "oldgo", "refused", "single", "stdonly", "aliased")
 }
